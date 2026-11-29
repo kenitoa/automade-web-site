@@ -6,6 +6,7 @@ import { contained, HttpError } from "./http";
 import { record } from "../src/domain/validation";
 import type { RetentionPolicy } from "../src/domain/operations";
 import { ResourceLeases } from "./workQueue";
+import { managedRelative } from "./managedPath";
 export interface RetentionCandidate { id: string; kind: "artifact" | "staging" | "backup"; resourceId: string; createdAt: string; bytes: number; label: string; relativePath: string; }
 interface InternalCandidate extends RetentionCandidate { original: string; root: "exports" | "data"; }
 interface QuarantineRecord { id: string; projectId: string; candidate: InternalCandidate; quarantine: string; status: "moving" | "quarantined" | "restored" | "failed"; createdAt: string; restoredAt?: string; errorCode?: string; }
@@ -36,8 +37,8 @@ export class RetentionService {
   private root(kind: "exports" | "data"): string { return kind === "exports" ? this.exportRoot : this.dataRoot; }
   private async safe(root: string, target: string): Promise<string> {
     const resolvedRoot = await realpath(root), resolved = await realpath(target);
-    const relative = path.relative(path.resolve(root), path.resolve(target));
-    if (!contained(root, target) || !contained(resolvedRoot, resolved) || relative.startsWith("..") || (await lstat(target)).isSymbolicLink() || normalized(resolved) !== normalized(path.join(resolvedRoot, relative))) throw new HttpError(403, "RETENTION_PATH", "허용된 저장소 내부의 실제 파일·폴더만 정리할 수 있습니다.");
+    const relative = managedRelative(root, resolvedRoot, target);
+    if (relative === null || !contained(resolvedRoot, resolved) || relative.startsWith("..") || (await lstat(target)).isSymbolicLink() || normalized(resolved) !== normalized(path.join(resolvedRoot, relative))) throw new HttpError(403, "RETENTION_PATH", "허용된 저장소 내부의 실제 파일·폴더만 정리할 수 있습니다.");
     return resolved;
   }
   private async directory(root: string, destination: string): Promise<void> {
@@ -57,7 +58,7 @@ export class RetentionService {
     if (info.isFile()) return info.size;
     if (!info.isDirectory()) throw new HttpError(403, "RETENTION_PATH", "일반 파일·폴더만 정리할 수 있습니다.");
     let total = 0;
-    for (const entry of await readdir(safe, { withFileTypes: true })) { if (entry.isSymbolicLink()) throw new HttpError(403, "RETENTION_SYMLINK", "연결 파일이 있는 폴더는 자동 정리하지 않습니다."); total += await this.bytes(root, path.join(safe, entry.name)); }
+    for (const entry of await readdir(safe, { withFileTypes: true })) { if (entry.isSymbolicLink()) throw new HttpError(403, "RETENTION_SYMLINK", "연결 파일이 있는 폴더는 자동 정리하지 않습니다."); total += await this.bytes(root, path.join(target, entry.name)); }
     return total;
   }
   private protected(id: string, project: string): boolean { const referenced=this.store.db.prepare("SELECT 1 FROM system_release_activations a JOIN exports e ON e.id=a.id WHERE a.source_release_id=? AND e.status='ready' LIMIT 1").get(id);const alias=this.store.db.prepare("SELECT 1 FROM system_release_activations WHERE id=? AND status IN('preparing','ready') LIMIT 1").get(id);return Boolean(referenced||alias)||this.projectBusy(project) || this.reservations.has(id) || this.protectedReleases().has(id) || this.store.operations.projectRelease(project) === id; }

@@ -20,6 +20,7 @@ import { startPlatformWorker } from "./platform/index";
 import { DeploymentService,deploymentBundle } from "./deploymentService";
 import { checkUsageLimit, consumeUsage, period } from "./platform/common";
 import { RetentionService } from "./retentionService";
+import { managedRelative } from "./managedPath";
 
 import type {WorkerUsage} from "./workerUsage";
 
@@ -62,9 +63,11 @@ export class OperationsService {
   private async artifact(id:string):Promise<{directory:string;projectId:string;project:Project}> {
     this.retention.assertAvailable(id);
     const saved=this.store.exportRecord(id);
-    if(!saved||saved.status!=="ready"||!contained(this.exportRoot,saved.directory))throw new HttpError(404,"ARTIFACT_NOT_FOUND","완료된 결과물을 찾을 수 없습니다.");
+    if(!saved||saved.status!=="ready")throw new HttpError(404,"ARTIFACT_NOT_FOUND","완료된 결과물을 찾을 수 없습니다.");
+    const realRoot=await realpath(this.exportRoot);
+    if(managedRelative(this.exportRoot,realRoot,saved.directory)===null)throw new HttpError(404,"ARTIFACT_NOT_FOUND","완료된 결과물을 찾을 수 없습니다.");
     const resolved=await realpath(saved.directory);
-    if(!contained(await realpath(this.exportRoot),resolved))throw new HttpError(403,"PATH","결과물 경로를 확인하세요.");
+    if(!contained(realRoot,resolved))throw new HttpError(403,"PATH","결과물 경로를 확인하세요.");
     const source=await realpath(path.join(resolved,"output/project.interface.json"));
     if(!contained(resolved,source))throw new HttpError(403,"PATH","편집 원본 경로를 확인하세요.");
     const raw=record(JSON.parse(await readFile(source,"utf8")) as unknown);
@@ -84,7 +87,21 @@ export class OperationsService {
     if(!contained(await realpath(this.dataRoot),await realpath(folder)))throw new HttpError(403,"PATH","데이터 저장 경로를 확인하세요.");
     const pointer=this.store.operations.state(`storage:active:${dataKey}`);
     let file=path.join(folder,"site.sqlite");
-    if(pointer){const candidate=record(pointer).file;if(typeof candidate!=='string'||!path.isAbsolute(candidate)||path.extname(candidate)!=='.sqlite'||!contained(await realpath(this.dataRoot),path.resolve(candidate)))throw new HttpError(403,'STORAGE_PATH','승인된 저장소 경로가 아닙니다.');for(let current=path.resolve(candidate);current!==path.resolve(this.dataRoot);current=path.dirname(current))if((await lstat(current)).isSymbolicLink())throw new HttpError(403,'STORAGE_PATH','저장소 연결 경로를 사용할 수 없습니다.');if(!(await lstat(candidate)).isFile()||!contained(await realpath(this.dataRoot),await realpath(candidate)))throw new HttpError(403,'STORAGE_PATH','저장소 파일을 확인하세요.');file=candidate;}
+    if(pointer){
+      const candidate=record(pointer).file,realRoot=await realpath(this.dataRoot);
+      const relative=typeof candidate==='string'&&path.isAbsolute(candidate)&&path.extname(candidate)==='.sqlite'
+        ? managedRelative(this.dataRoot,realRoot,candidate)
+        : null;
+      if(relative===null)throw new HttpError(403,'STORAGE_PATH','승인된 저장소 경로가 아닙니다.');
+      let current=realRoot;
+      for(const part of relative.split(path.sep)){
+        current=path.join(current,part);
+        if((await lstat(current)).isSymbolicLink())throw new HttpError(403,'STORAGE_PATH','저장소 연결 경로를 사용할 수 없습니다.');
+      }
+      const resolved=await realpath(current);
+      if(!(await lstat(current)).isFile()||!contained(realRoot,resolved))throw new HttpError(403,'STORAGE_PATH','저장소 파일을 확인하세요.');
+      file=resolved;
+    }
     try { await stat(file);if(!contained(await realpath(this.dataRoot),await realpath(file)))throw new HttpError(403,"PATH","데이터 파일 경로를 확인하세요."); }
     catch(error){
       if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;

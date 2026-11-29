@@ -101,15 +101,16 @@ test("published routes work, private content is absent, and completed output res
   await site.getByRole("button", { name: "홈", exact: true }).click();
   await expect(site.locator("h1")).toBeVisible();
   await page.getByRole("button", { name: "운영", exact: true }).click();
-  await page
-    .getByRole("button", { name: "실행 종료", exact: true })
-    .first()
-    .click();
-  await page
-    .getByRole("button", { name: "다시 실행", exact: true })
-    .last()
-    .click();
-  await expect(page.locator(".run-card a")).toHaveCount(1);
-  const restarted = await page.locator(".run-card a").getAttribute("href");
+  // The editor toolbar also calls its Redo button "다시 실행".
+  // Scope restart to the saved release and wait for the running card to go away.
+  const runningCard = page.locator(".run-card");
+  await expect(runningCard).toHaveCount(1);
+  await runningCard.getByRole("button", { name: "실행 종료", exact: true }).click();
+  await expect(runningCard).toHaveCount(0);
+  const releaseCard = page.locator("article.page-card").filter({ hasText: /편집본 v/ });
+  await expect(releaseCard).toHaveCount(1);
+  await releaseCard.getByRole("button", { name: "다시 실행", exact: true }).click();
+  await expect(runningCard).toHaveCount(1);
+  const restarted = await runningCard.getByRole("link").getAttribute("href");
   expect((await page.request.get(restarted! + "/health")).ok()).toBe(true);
 });

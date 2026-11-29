@@ -5,6 +5,7 @@ permissions:
 jobs:
   check:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -17,6 +18,17 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run verify:system
+      - name: Preserve failed system test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-system-tests-${{ matrix.os }}
+          path: |
+            .data/system-verification/test.log
+            .data/system-verification/browser.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -28,7 +40,6 @@ jobs:
             .data/system-capacity.json
             .data/system-drills.json
             .data/system-verification.json
-            .data/system-verification/
             .data/system-editor-capacity.json
             dist-service/build.json
           retention-days: 7
