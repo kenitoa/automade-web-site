@@ -128,6 +128,9 @@ test.describe("registered expansion standalone runtime", () => {
       helper.send({ operation, requestId });
     });
   test.beforeAll(async () => {
+    // A cold runner may have to install the exported source's pinned dependencies.
+    // This budget applies to setup only; the browser assertions keep their limits.
+    test.setTimeout(170_000);
     const raw = {
         id: "browser.pack",
         name: "Browser pack",
@@ -172,8 +175,9 @@ test.describe("registered expansion standalone runtime", () => {
     const site = await new Promise<{ origin: string; source: string }>(
       (resolve, reject) => {
         let diagnostic = "";
+        helper.stdout?.resume();
         helper.stderr?.on("data", (value: Buffer) => {
-          diagnostic += value.toString();
+          diagnostic = (diagnostic + value.toString()).slice(-12000);
         });
         helper.once("message", (value: unknown) => {
           const data = record(value);

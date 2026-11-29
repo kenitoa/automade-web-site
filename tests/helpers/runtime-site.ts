@@ -28,7 +28,7 @@ const result = await generate(project, {
 });
 const standalone = process.argv[3] === "expansion";
 if (standalone) {
-  const run = (args: string[]) =>
+  const run = (stage: string, args: string[], timeoutMs: number) =>
     new Promise<void>((resolve, reject) => {
       const child = spawn(process.execPath, args, {
         cwd: result.source,
@@ -36,15 +36,22 @@ if (standalone) {
         windowsHide: true,
       });
       let diagnostic = "";
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error(`Standalone ${stage} exceeded ${timeoutMs}ms\n${diagnostic}`));
+      }, timeoutMs);
       child.stderr.on("data", (chunk: Buffer) => {
-        diagnostic += chunk.toString();
+        diagnostic = (diagnostic + chunk.toString()).slice(-8000);
       });
-      child.once("error", reject);
-      child.once("exit", (code) =>
-        code === 0
-          ? resolve()
-          : reject(new Error(diagnostic || `Standalone build exited ${code}`)),
-      );
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once("close", (code, signal) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(`Standalone ${stage} exited: ${code ?? signal}\n${diagnostic}`));
+      });
     });
   const npmCli =
     process.env.npm_execpath ??
@@ -52,8 +59,13 @@ if (standalone) {
       path.dirname(process.execPath),
       "node_modules/npm/bin/npm-cli.js",
     );
-  await run([npmCli, "ci", "--ignore-scripts", "--offline"]);
-  await run(["build.mjs"]);
+  // The exported lockfile need not share every tarball with the studio lockfile.
+  // Prefer cached packages, but allow a clean runner to fetch missing pinned tarballs.
+  await run("dependency install", [
+    npmCli, "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund",
+    "--fetch-retries=1", "--fetch-timeout=30000",
+  ], 100_000);
+  await run("source build", ["build.mjs"], 40_000);
 }
 const runtime = standalone
   ? ((await import(
